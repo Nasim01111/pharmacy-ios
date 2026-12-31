@@ -1,0 +1,84 @@
+name: Build IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+# إنشاء الريلز محتاج صلاحية كتابة على محتوى الريبو
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # ده الـ pool اللي بيبني عنده حاليًا. لو الـ job قعد في الطابور من غير ما يبدأ
+    # (Runner not acquired)، بدّل السطر اللي تحت بـ macos-latest واعمل commit تاني.
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -list -project PharmacyMobile.xcodeproj
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project PharmacyMobile.xcodeproj -scheme PharmacyMobile \
+            -configuration Release -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      # رقم البناء بيتغيّر لوحده كل Run (رقم الـ Run)، عشان تعرف أنهي نسخة مثبتة عندك
+      # من «عن التطبيق» في الإعدادات: مثلًا 1.1 (57).
+      - name: Stamp version and package IPA
+        run: |
+          set -euo pipefail
+          MARKETING="$(grep -m1 'MARKETING_VERSION:' project.yml | sed -E 's/.*MARKETING_VERSION:[[:space:]]*"?([^"]*)"?.*/\1/')"
+          BUILD_NUMBER="${{ github.run_number }}"
+          APP="build/Build/Products/Release-iphoneos/PharmacyMobile.app"
+          PLIST="$APP/Info.plist"
+          test -f "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleShortVersionString" "$PLIST" >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $MARKETING" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleVersion" "$PLIST" >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD_NUMBER" "$PLIST"
+          echo "version: $MARKETING ($BUILD_NUMBER)"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST"
+          rm -rf Payload PharmacyMobile.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry PharmacyMobile.ipa Payload
+          ls -lh PharmacyMobile.ipa
+          unzip -l PharmacyMobile.ipa | head -20
+          # الاسم والرقم بيتنقلوا لباقي الخطوات
+          echo "MARKETING=$MARKETING" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PharmacyMobile-ipa
+          path: PharmacyMobile.ipa
+          if-no-files-found: error
+
+      # الـIPA كمان بيطلع في Release: تفتح الرابط من سفاري على اللابتوب وتنزّله
+      # بتكة واحدة، من غير ما تنزّل زيب الـartifact وتفك ضغطه.
+      - name: Publish IPA as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${MARKETING}-${BUILD_NUMBER}"
+          ASSET="PharmacyMobile-${MARKETING}-${BUILD_NUMBER}.ipa"
+          cp PharmacyMobile.ipa "$ASSET"
+          # إعادة تشغيل نفس الرقم: بنمسح الريلز القديم بنفس الـtag الأول
+          gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create "$TAG" "$ASSET" \
+            --title "نسخة ${MARKETING} (${BUILD_NUMBER})" \
+            --notes "نزّل الملف اللي تحت وحمّله على الآيفون بـ Sideloadly. الملف جواه مش موقّع، Sideloadly هو اللي بيوقّعه بحساب Apple بتاعك."
+          echo "release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
