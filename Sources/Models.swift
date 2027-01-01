@@ -352,6 +352,58 @@ struct AccountFilter: Identifiable, Equatable {
     }
 }
 
+// MARK: - مسودة التعديل
+
+/// الصفوف اللي كتبها في شاشة التعديل ولسه ماحفظهاش. بتتحفظ على الجهاز
+/// عشان لو النظام قتل التطبيق في الخلفية مايضيعش شغله.
+struct DraftRow: Codable, Equatable {
+    var name = ""
+    var qty = "1"
+    var type = "Box"
+    var price = ""
+}
+
+struct InvoiceDraft: Codable, Equatable {
+    var key = ""
+    var client = ""
+    var patient = ""
+    var rows: [DraftRow] = []
+    var savedAt = Date()
+
+    /// مسودة قديمة أكتر من يوم مش بنرجّعها
+    var isFresh: Bool { Date().timeIntervalSince(savedAt) < 24 * 60 * 60 }
+}
+
+enum Drafts {
+    private static let key = "pharmacy_drafts"
+
+    private static func all() -> [InvoiceDraft] {
+        guard let data = UserDefaults.standard.data(forKey: Drafts.key),
+              let list = try? JSONDecoder().decode([InvoiceDraft].self, from: data) else { return [] }
+        return list.filter { $0.isFresh }
+    }
+
+    private static func write(_ list: [InvoiceDraft]) {
+        if let data = try? JSONEncoder().encode(Array(list.filter { $0.isFresh }.prefix(10))) {
+            UserDefaults.standard.set(data, forKey: Drafts.key)
+        }
+    }
+
+    static func load(_ id: String) -> InvoiceDraft? {
+        all().first { $0.key == id }
+    }
+
+    static func save(_ draft: InvoiceDraft) {
+        var list = all().filter { $0.key != draft.key }
+        list.insert(draft, at: 0)
+        write(list)
+    }
+
+    static func clear(_ id: String) {
+        write(all().filter { $0.key != id })
+    }
+}
+
 // MARK: - حماية من التكرار لما الطلب يقطع في النص
 
 /// طلب إنشاء فاتورة بدأ ومش عارفين نتيجته (الشبكة قطعت أو الطلب وقف).

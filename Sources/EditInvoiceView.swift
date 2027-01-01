@@ -10,24 +10,41 @@ struct EditInvoiceView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var patient: String
+    @State private var client: String
     @State private var rows: [GeneralRow]
     @State private var saving = false
     @State private var problems: [EditProblem] = []
     @State private var errorText: String?
     @State private var showLeave = false
+    /// رجّعنا مسودة مكتوبة قبل كده (التطبيق كان اتقفل في النص)
+    @State private var restoredDraft = false
 
     init(number: Int, detail: InvoiceDetail, onSaved: @escaping (InvoiceDetail) -> Void) {
         self.number = number
         self.original = detail
         self.onSaved = onSaved
         let start = detail.items.map { GeneralRow(item: $0) }
-        _patient = State(initialValue: detail.patient)
-        _rows = State(initialValue: start.isEmpty ? [GeneralRow()] : start)
+        let draft = Drafts.load("invoice-\(number)")
+        if let draft = draft, draft.isFresh, !draft.rows.isEmpty {
+            _patient = State(initialValue: draft.patient)
+            _client = State(initialValue: draft.client)
+            _rows = State(initialValue: draft.rows.map { row in
+                GeneralRow(json: ["name": row.name, "qty": row.qty, "type": row.type, "price": row.price])
+            })
+            _restoredDraft = State(initialValue: true)
+        } else {
+            _patient = State(initialValue: detail.patient)
+            _client = State(initialValue: detail.client)
+            _rows = State(initialValue: start.isEmpty ? [GeneralRow()] : start)
+        }
     }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 11) {
+                if restoredDraft {
+                    Banner(kind: .info, text: "رجّعت المسودة اللي كانت مكتوبة قبل كده.")
+                }
                 if original.held { heldNote }
                 if original.printed { printedNote }
                 if let errorText = errorText {
@@ -62,9 +79,15 @@ struct EditInvoiceView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { saveBar }
+        .onChange(of: rows) { _ in saveDraft() }
+        .onChange(of: patient) { _ in saveDraft() }
+        .onChange(of: client) { _ in saveDraft() }
         .alert("فيه تعديلات مش محفوظة", isPresented: $showLeave) {
             Button("كمّل تعديل", role: .cancel) { }
-            Button("اترك", role: .destructive) { dismiss() }
+            Button("اترك", role: .destructive) {
+                Drafts.clear("invoice-\(number)")
+                dismiss()
+            }
         } message: {
             Text("لو خرجت دلوقتي التعديلات هتضيع.")
         }
@@ -128,7 +151,21 @@ struct EditInvoiceView: View {
     private var patientCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 6) {
-                FieldLabel(text: "اسم المريض")
+                if original.hasClient {
+                    FieldLabel(text: "اسم العميل")
+                    TextField("اسم العميل على الفاتورة", text: $client)
+                        .font(.system(size: 15, weight: .semibold))
+                        .autocorrectionDisabled(true)
+                        .padding(11)
+                        .background(Theme.bg)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(Theme.line, lineWidth: 1)
+                        )
+                    FieldLabel(text: "اسم المريض")
+                        .padding(.top, 4)
+                }
                 TextField("اسم المريض على الفاتورة", text: $patient)
                     .font(.system(size: 15, weight: .semibold))
                     .autocorrectionDisabled(true)
@@ -276,11 +313,29 @@ struct EditInvoiceView: View {
             != original.patient.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var clientChanged: Bool {
+        original.hasClient &&
+            client.trimmingCharacters(in: .whitespacesAndNewlines)
+            != original.client.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var rowsChanged: Bool {
         signature(filledRows) != signature(originalRows)
     }
 
-    private var dirty: Bool { patientChanged || rowsChanged }
+    private var dirty: Bool { patientChanged || clientChanged || rowsChanged }
+
+    /// بنحفظ المسودة على الجهاز مع كل تغيير، عشان لو النظام قتل التطبيق ماتضيعش
+    private func saveDraft() {
+        let draft = InvoiceDraft(key: "invoice-\(number)",
+                                 client: client,
+                                 patient: patient,
+                                 rows: filledRows.map { row in
+                                     DraftRow(name: row.name, qty: row.qty, type: row.type, price: row.price)
+                                 },
+                                 savedAt: Date())
+        Drafts.save(draft)
+    }
 
     /// رقم السطر زي ما هيتبعت للسيرفر (1-based على الصفوف اللي فيها حاجة)
     private func indexNumber(of id: UUID) -> Int {
@@ -372,10 +427,14 @@ struct EditInvoiceView: View {
         if patientChanged {
             body["patient"] = patient.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        if clientChanged {
+            body["client"] = client.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if rowsChanged {
             body["items"] = filledRows.map { $0.payload }
         }
         if body.isEmpty {
+            Drafts.clear("invoice-\(number)")
             dismiss()
             return
         }
@@ -385,6 +444,7 @@ struct EditInvoiceView: View {
         do {
             let update = try await api.updateInvoice(number, body: body)
             saving = false
+            Drafts.clear("invoice-\(number)")
             Haptic.success()
             onSaved(update.invoice)
             dismiss()

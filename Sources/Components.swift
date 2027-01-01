@@ -271,23 +271,6 @@ struct PDFPreview: View {
         .background(Theme.bg.ignoresSafeArea())
         .offset(y: drag)
         .interactiveDismissDisabled(true)
-        // سحب لتحت من أي حتة، حتى فوق الـ PDF، بيقفل المعاينة
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 20)
-                .onChanged { value in
-                    let height = value.translation.height
-                    if height > 0 && height > abs(value.translation.width) * 1.5 {
-                        drag = height
-                    }
-                }
-                .onEnded { value in
-                    if value.translation.height > 140 {
-                        dismiss()
-                    } else {
-                        withAnimation(.easeOut(duration: 0.2)) { drag = 0 }
-                    }
-                }
-        )
     }
 
     private var header: some View {
@@ -331,6 +314,24 @@ struct PDFPreview: View {
         .frame(maxWidth: .infinity)
         .background(Theme.bg)
         .contentShape(Rectangle())
+        // السحب بيقفل المعاينة من الشريط اللي فوق بس، مش من فوق الـ PDF:
+        // قبل كده أي سحب لتحت وانت بتقرا الصفحة كان بيقفلها
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 20)
+                .onChanged { value in
+                    let height = value.translation.height
+                    if height > 0 && height > abs(value.translation.width) * 1.5 {
+                        drag = height
+                    }
+                }
+                .onEnded { value in
+                    if value.translation.height > 120 {
+                        dismiss()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.2)) { drag = 0 }
+                    }
+                }
+        )
     }
 }
 

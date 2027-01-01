@@ -94,6 +94,10 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 SectionLabel(text: "عن التطبيق")
                 row(title: "الإصدار", value: appVersion, ltr: true)
+                if let info = Signing.current {
+                    row(title: "صلاحية التثبيت",
+                        value: info.isExpired ? "خلصت، ثبّته تاني" : "\(info.remainingText) · \(info.dateText)")
+                }
                 row(title: "الأقسام المسموحة", value: allowedSections)
             }
         }

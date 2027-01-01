@@ -12,6 +12,10 @@ struct DoneView: View {
     @State private var noteKind: Banner.Kind = .info
     @State private var busy = false
     @State private var gate: ReviewGate?
+    /// مقاس إعادة الطباعة من الشاشة دي نفسها
+    @State private var printSize = PrintPrefs.size
+
+    private let paperSizes = ["A4", "A5", "A5_ON_A4", "RECEIPT"]
 
     private var invoice: CreatedInvoice? { store.createdInvoice(number) }
 
@@ -136,13 +140,20 @@ struct DoneView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "printer")
                             .font(.system(size: 14, weight: .bold))
-                        Text("اطبع تاني (\(PrintPrefs.label(PrintPrefs.size)))")
+                        Text("اطبع تاني (\(PrintPrefs.label(printSize)))")
                     }
                 }
                 .buttonStyle(SoftButtonStyle())
                 .disabled(busy)
             }
 
+            Picker("مقاس الورق", selection: $printSize) {
+                ForEach(paperSizes, id: \.self) { value in
+                    Text(PrintPrefs.label(value)).tag(value)
+                }
+            }
+            .pickerStyle(.segmented)
+            .onChange(of: printSize) { value in PrintPrefs.size = value }
         }
     }
 
@@ -167,7 +178,7 @@ struct DoneView: View {
         guard let api = session.api else { return }
         busy = true
         do {
-            let message = try await api.printInvoice(number, size: PrintPrefs.size, confirm: confirm)
+            let message = try await api.printInvoice(number, size: printSize, confirm: confirm)
             noteKind = .ok
             note = message
             Haptic.success()

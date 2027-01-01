@@ -129,6 +129,17 @@ final class InvoicesStore: ObservableObject {
         // بنحفظها على الجهاز كمان: لو التطبيق اتقفل ورجع، شاشة «تمت الفاتورة» تفضل كاملة
         if let data = try? JSONEncoder().encode(invoice) {
             UserDefaults.standard.set(data, forKey: InvoicesStore.createdKey(invoice.number))
+            // بنحتفظ بآخر ٢٠ فاتورة بس، ومفتاح كل واحدة بيتشال معاها
+            var index = UserDefaults.standard.array(forKey: InvoicesStore.createdIndexKey) as? [Int] ?? []
+            index.removeAll { $0 == invoice.number }
+            index.insert(invoice.number, at: 0)
+            if index.count > 20 {
+                for old in index.dropFirst(20) {
+                    UserDefaults.standard.removeObject(forKey: InvoicesStore.createdKey(old))
+                }
+                index = Array(index.prefix(20))
+            }
+            UserDefaults.standard.set(index, forKey: InvoicesStore.createdIndexKey)
         }
     }
 
@@ -138,6 +149,8 @@ final class InvoicesStore: ObservableObject {
               let saved = try? JSONDecoder().decode(CreatedInvoice.self, from: data) else { return nil }
         return saved
     }
+
+    private static let createdIndexKey = "pharmacy_created_index"
 
     private static func createdKey(_ number: Int) -> String {
         "pharmacy_created_\(number)"

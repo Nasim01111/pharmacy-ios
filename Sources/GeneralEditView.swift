@@ -19,6 +19,11 @@ struct GeneralEditView: View {
     @State private var duplicatePrint = true
     @State private var showDuplicate = false
     @State private var loadedOnce = false
+    // رجّعنا مسودة مكتوبة قبل كده (التطبيق كان اتقفل في النص)
+    @State private var restoredDraft = false
+    // فاتورة قديمة طابقت المحاولة اللي قطعت، وبنقرر نعمل إيه
+    @State private var pendingFound: HistoryItem?
+    @State private var pendingFoundPrint = true
 
     private struct SizeOption: Identifiable {
         var id: String { value }
@@ -37,6 +42,9 @@ struct GeneralEditView: View {
         ScrollView {
             VStack(spacing: 12) {
                 summaryCard
+                if restoredDraft {
+                    Banner(kind: .info, text: "رجّعت المسودة اللي كانت مكتوبة قبل كده.")
+                }
                 if let error = error {
                     Banner(kind: .bad, text: error)
                     Button {
@@ -54,6 +62,9 @@ struct GeneralEditView: View {
             .padding(.top, 10)
             .padding(.bottom, 24)
         }
+        .onChange(of: rows) { _ in saveDraft() }
+        .onChange(of: client) { _ in saveDraft() }
+        .onChange(of: size) { _ in saveDraft() }
         .background(Theme.bg.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("صفحة General")
@@ -71,6 +82,24 @@ struct GeneralEditView: View {
             Button("تمام", role: .cancel) { alertText = nil }
         } message: {
             Text(alertText ?? "")
+        }
+        .alert("الفاتورة دي اتعملت خلاص", isPresented: Binding(
+            get: { pendingFound != nil },
+            set: { if !$0 { pendingFound = nil } }
+        )) {
+            Button("افتح الفاتورة #\(pendingFound?.number ?? 0)") {
+                guard let item = pendingFound, let api = session.api else { return }
+                pendingFound = nil
+                Task { await openExisting(item, api: api) }
+            }
+            Button("اعمل اللي في إيدي") {
+                let shouldPrint = pendingFoundPrint
+                pendingFound = nil
+                Task { await submit(print: shouldPrint, confirm: true) }
+            }
+            Button("رجّع", role: .cancel) { pendingFound = nil }
+        } message: {
+            Text("الطلب اللي فات وقف قبل ما نعرف النتيجة، والفاتورة اللي في السجل مختلفة عن اللي في إيدك دلوقتي.")
         }
         .confirmationDialog("فاتورة مكررة", isPresented: $showDuplicate, titleVisibility: .visible) {
             Button("كمّل واعملها") {
@@ -218,6 +247,18 @@ struct GeneralEditView: View {
         rows.reduce(0) { $0 + $1.lineTotal }
     }
 
+    /// بنحفظ المسودة على الجهاز مع كل تغيير، عشان لو النظام قتل التطبيق ماتضيعش
+    private func saveDraft() {
+        let draft = InvoiceDraft(key: "ticket-\(ticketID)",
+                                 client: client,
+                                 patient: "",
+                                 rows: rows.map { row in
+                                     DraftRow(name: row.name, qty: row.qty, type: row.type, price: row.price)
+                                 },
+                                 savedAt: Date())
+        Drafts.save(draft)
+    }
+
     private func remove(_ id: UUID) {
         rows.removeAll { $0.id == id }
         if rows.isEmpty { rows.append(GeneralRow()) }
@@ -233,6 +274,14 @@ struct GeneralEditView: View {
             detail = fresh
             client = fresh.clientDefault
             rows = fresh.rows.isEmpty ? [GeneralRow()] : fresh.rows
+            // مسودة من محاولة سابقة (التطبيق كان اتقفل): بنرجّع اللي كتبه
+            if let draft = Drafts.load("ticket-\(ticketID)"), draft.isFresh, !draft.rows.isEmpty {
+                client = draft.client
+                rows = draft.rows.map { row in
+                    GeneralRow(json: ["name": row.name, "qty": row.qty, "type": row.type, "price": row.price])
+                }
+                restoredDraft = true
+            }
             error = nil
         } catch let err {
             error = session.message(for: err)
@@ -265,6 +314,17 @@ struct GeneralEditView: View {
         } catch {
             return .unknown
         }
+    }
+
+    /// فتح فاتورة اتعملت فعلاً بدل ما نعمل واحدة تانية
+    private func openExisting(_ item: HistoryItem, api: ApiClient) async {
+        PendingCreates.clear(ticketID: ticketID)
+        store.remember(CreatedInvoice(json: ["number": item.number, "total": item.total]))
+        store.invalidate(ticketID)
+        Haptic.success()
+        await today.load(api: api, quiet: true)
+        await store.loadMemos(api: api, quiet: true)
+        router.path = [.done(item.number)]
     }
 
     private func submit(print doPrint: Bool, confirm: Bool = false) async {
@@ -300,13 +360,14 @@ struct GeneralEditView: View {
         if !confirm, let pending = PendingCreates.get(ticketID: ticketID), pending.isFresh {
             switch await checkPending(pending, api: api) {
             case .found(let item):
-                PendingCreates.clear(ticketID: ticketID)
-                store.remember(CreatedInvoice(json: ["number": item.number, "total": item.total]))
-                store.invalidate(ticketID)
-                Haptic.success()
-                await today.load(api: api, quiet: true)
-                await store.loadMemos(api: api, quiet: true)
-                router.path = [.done(item.number)]
+                if pending.fingerprint == stamp {
+                    // نفس اللي في إيده: الفاتورة اتعملت فعلاً
+                    await openExisting(item, api: api)
+                } else {
+                    // الفاتورة موجودة بس اللي في إيده اتغيّر: بنسأله قبل ما نقرر
+                    pendingFound = item
+                    pendingFoundPrint = doPrint
+                }
                 return
             case .unknown:
                 error = "الطلب اللي فات وقف قبل ما نعرف النتيجة، ومش قادر أتأكد من الكمبيوتر دلوقتي. جرّب بعد شوية أو بص على السجل."
@@ -328,6 +389,7 @@ struct GeneralEditView: View {
                                                    size: size,
                                                    confirmDuplicate: confirm)
             PendingCreates.clear(ticketID: ticketID)
+            Drafts.clear("ticket-\(ticketID)")
             store.remember(made)
             store.invalidate(ticketID)
             busy = false

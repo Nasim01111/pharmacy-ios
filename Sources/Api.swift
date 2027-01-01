@@ -135,31 +135,6 @@ final class ApiClient {
         return data
     }
 
-    /// موافقة الفاتورة (1.0.65+). الرابط جاي نسبي جوه السيرفر، فبنجيبه بالكود زي أي طلب.
-    func approvalPDF(_ path: String) async throws -> Data {
-        let full = path.hasPrefix("http") ? path : base + path
-        guard let url = URL(string: full) else {
-            throw ApiError(status: 0, code: "bad_url", message: "رابط الموافقة مش صح")
-        }
-        var req = makeRequest(url, method: "GET", body: nil, authorized: true)
-        req.setValue("application/pdf", forHTTPHeaderField: "Accept")
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: req)
-        } catch let err as URLError {
-            throw ApiError(status: 0, code: "unreachable", message: ApiClient.networkMessage(err))
-        } catch {
-            throw ApiError(status: 0, code: "unreachable", message: "مش قادر أوصل للكمبيوتر")
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status >= 400 || data.isEmpty {
-            throw ApiError(status: status, code: "approval_missing",
-                           message: status == 404 ? "الموافقة مش موجودة على الكمبيوتر" : "مش قادر أفتح الموافقة (\(status))")
-        }
-        return data
-    }
-
     // MARK: - رسايل الشبكة
 
     static func networkMessage(_ err: URLError) -> String {

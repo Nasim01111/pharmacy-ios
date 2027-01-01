@@ -125,7 +125,7 @@ struct ReviewBoard {
 // MARK: - إعادة محاولة ملف فشل
 
 /// حقل `retry` في سطر المشكلة: يا إما `path` لـ /api/auto/retry، يا إما أكواد لـ /api/fly/retry
-struct RetryTicket {
+struct RetryTicket: Equatable {
     var path = ""
     var ticketIDs: [Int] = []
 

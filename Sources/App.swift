@@ -129,7 +129,7 @@ struct MainTabs: View {
             }
 
             NavigationStack {
-                HistoryView()
+                HistoryView(isActive: tab == 2)
             }
             .tabItem {
                 Label("السجل", systemImage: "clock.arrow.circlepath")

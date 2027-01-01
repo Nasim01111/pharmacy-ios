@@ -72,8 +72,20 @@ enum Signing {
         }
     }
 
-    /// بتتحسب مرة واحدة أول ما التطبيق يستخدمها
-    static let current: Info? = load()
+    private static var cached: Info?
+    private static var cachedAt: Date?
+    private static let cacheWindow: TimeInterval = 600
+
+    /// بتتحسب وتتخزن ١٠ دقايق، عشان العدّاد ما يفضلش واقف لو التطبيق فتح عبر نص الليل
+    static var current: Info? {
+        if let cached = cached, let at = cachedAt, Date().timeIntervalSince(at) < cacheWindow {
+            return cached
+        }
+        let fresh = load()
+        cached = fresh
+        cachedAt = Date()
+        return fresh
+    }
 
     // MARK: - القراية
 

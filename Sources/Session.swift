@@ -150,6 +150,11 @@ final class Session: ObservableObject {
         }
     }
 
+    /// تحديث الصلاحيات من رد 403 اللي جواه allow
+    func applyAllow(_ value: DeviceAllow) {
+        allow = value
+    }
+
     /// الصلاحيات الحالية من /api/device/me
     func refreshAllow() async {
         guard let api = api else { return }

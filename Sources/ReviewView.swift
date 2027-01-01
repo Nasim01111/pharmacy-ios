@@ -147,12 +147,22 @@ struct ReviewScreen: View {
                         .foregroundColor(Theme.accent)
                 }
             }
+            .navigationDestination(for: Int.self) { number in
+                TodayInvoiceView(number: number)
+            }
             .task { await load() }
             .refreshable { await load() }
         }
     }
 
     private func card(_ item: ReviewItem) -> some View {
+        NavigationLink(value: item.number) {
+            cardBody(item)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func cardBody(_ item: ReviewItem) -> some View {
         Card(padding: 12) {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 7) {

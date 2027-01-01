@@ -35,7 +35,7 @@ func jFieldNames(_ v: Any?) -> [String] {
 
 // MARK: - حالة المراقبة
 
-struct WatchStatus {
+struct WatchStatus: Equatable {
     var on = false
     var folder = ""
     var lastScan = ""
@@ -56,7 +56,7 @@ struct WatchStatus {
 
 // MARK: - يوم التحويل
 
-struct TodayCompany: Identifiable {
+struct TodayCompany: Identifiable, Equatable {
     var name = ""
     var count = 0
     var total: Double = 0
@@ -72,7 +72,7 @@ struct TodayCompany: Identifiable {
     }
 }
 
-struct TodayInvoice: Identifiable {
+struct TodayInvoice: Identifiable, Equatable {
     var number = 0
     var company = ""
     var companyKey = ""
@@ -142,7 +142,7 @@ struct TodayInvoice: Identifiable {
     }
 }
 
-struct TodayProblem: Identifiable {
+struct TodayProblem: Identifiable, Equatable {
     /// معرّف السطر من الكمبيوتر (1.1.34)، ولو مش موجود بنولّد واحد للعرض
     var serverID = ""
     var file = ""
@@ -234,7 +234,7 @@ struct ArchivedFailure: Identifiable, Codable, Equatable {
     }
 }
 
-struct TodayUnknown: Identifiable {
+struct TodayUnknown: Identifiable, Equatable {
     var serverID = ""
     var file = ""
     var time = ""
@@ -256,7 +256,7 @@ struct TodayUnknown: Identifiable {
     var id: String { serverID.isEmpty ? "\(file)|\(time)" : serverID }
 }
 
-struct TodayReview: Identifiable {
+struct TodayReview: Identifiable, Equatable {
     var number = 0
     var patient = ""
     var company = ""
@@ -272,7 +272,7 @@ struct TodayReview: Identifiable {
     }
 }
 
-struct TodayData {
+struct TodayData: Equatable {
     var date = ""
     var count = 0
     var autoCount = 0
@@ -478,6 +478,9 @@ struct ReviewField: Identifiable {
 struct InvoiceDetail {
     var number = 0
     var patient = ""
+    /// اسم العميل على الفاتورة. السيرفرات القديمة مابترجّعهوش، وساعتها الحقل بيتخفي
+    var client = ""
+    var hasClient = false
     var company = ""
     var subCompany = ""
     var total: Double = 0
@@ -509,6 +512,8 @@ struct InvoiceDetail {
         }
         number = jInt(value("number"))
         patient = jStr(value("patient"))
+        client = jStr(value("client"))
+        hasClient = value("client") != nil
         company = jStr(value("company"))
         subCompany = jStr(value("sub_company"))
         total = jDbl(value("total"))
@@ -872,10 +877,12 @@ final class TodayStore: ObservableObject {
                 state = .failed("البرنامج على الكمبيوتر مش بيرجّع الأيام القديمة. حدّثه.")
                 return
             }
-            data = fresh
+            // لو الرد زي اللي على الشاشة مش بنعيد التعيين، عشان القايمة
+            // ما تترسمش من الأول كل ١٠ ثواني
+            if data != fresh { data = fresh }
             stale = nil
             lastGood = Date()
-            state = .loaded
+            if state != .loaded { state = .loaded }
             // أي رسالة فشل قديمة من الشيل أو إعادة المحاولة بتتشال أول تحميل ناجح
             archiveError = nil
             retryError = nil
@@ -927,15 +934,22 @@ final class TodayStore: ObservableObject {
 
     /// قايمة الأيام اللي فيها فواتير، الأحدث الأول.
     /// من /api/days، ولو النسخة على الكمبيوتر قديمة بنبنيها من السجل نفسه.
+    /// فشل تحميل الأيام: بيتعرض في شيت الأيام بدل «مفيش أيام»
+    @Published var daysError: String?
+
     func loadDays(api: ApiClient) async {
-        if let list = try? await api.days(), !list.isEmpty {
+        daysError = nil
+        if let list = try? await api.days() {
             let clean = list.filter { !$0.date.isEmpty }
             if !clean.isEmpty {
                 days = clean.sorted { $0.date > $1.date }
                 return
             }
         }
-        guard let items = try? await api.history(limit: 400) else { return }
+        guard let items = try? await api.history(limit: 400) else {
+            daysError = "مش قادر أجيب الأيام من الكمبيوتر. جرّب تاني."
+            return
+        }
         var order: [String] = []
         var rows: [String: DaySummary] = [:]
         for item in items {
@@ -985,6 +999,11 @@ final class TodayStore: ObservableObject {
     func message(for error: Error) -> String {
         let generic = day.isEmpty ? "مش قادر أجيب فواتير النهاردة" : "مش قادر أجيب فواتير اليوم ده"
         guard let apiError = error as? ApiError else { return generic }
+        if apiError.code == "not_allowed" {
+            let box = jObj(apiError.payload["allow"])
+            if !box.isEmpty { session?.applyAllow(DeviceAllow(json: box)) }
+            return apiError.message.isEmpty ? "القسم ده مش مسموح للجهاز ده." : apiError.message
+        }
         if apiError.code == "not_found" || (apiError.status == 404 && apiError.code.isEmpty) {
             return "شاشة اليوم محتاجة نسخة 1.0.43 أو أحدث من البرنامج على الكمبيوتر."
         }
@@ -1092,7 +1111,9 @@ final class TodayStore: ObservableObject {
             result = outcome
             didPrint = outcome.printed > 0
         } catch let apiError as ApiError {
-            if apiError.code == "review_confirm" {
+            if Task.isCancelled {
+                printError = "بطّلت الاستنى. الورق ممكن يكون طلع على الطابعة، بص عليها قبل ما تعيد."
+            } else if apiError.code == "review_confirm" {
                 // بوابة المراجعة: بنعرض الأسباب وهو يقرر
                 review = ReviewGate(json: apiError.payload)
             } else if apiError.code == "invoice_held" {
@@ -1115,7 +1136,9 @@ final class TodayStore: ObservableObject {
                 printError = apiError.message.isEmpty ? "الطباعة فشلت" : apiError.message
             }
         } catch {
-            printError = "الطباعة فشلت. جرّب تاني."
+            printError = Task.isCancelled
+                ? "بطّلت الاستنى. الورق ممكن يكون طلع على الطابعة، بص عليها قبل ما تعيد."
+                : "الطباعة فشلت. جرّب تاني."
         }
         // بعد أي محاولة بنقرا من الكمبيوتر تاني، عشان اللي اتطبع فعلاً يبان مطبوع
         await load(api: api, quiet: true)

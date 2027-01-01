@@ -103,6 +103,9 @@ enum Format {
             let base = "\(scheme)://\(host):\(comps.port ?? 38770)"
             return (base, token)
         }
+        // كود لوحده (زي ABCD-1234) مش عنوان: مينفعش نبني منه http://ABCD-1234:38770
+        let looksLikeHost = text.contains(".") || text.contains(":") || text.contains("/")
+        guard looksLikeHost else { return ("", text) }
         let base = normalizeBase(text)
         if base.isEmpty { return ("", text) }
         return (base, "")

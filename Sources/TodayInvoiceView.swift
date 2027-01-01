@@ -17,6 +17,10 @@ struct TodayInvoiceView: View {
     @State private var note: String?
     @State private var noteKind: Banner.Kind = .info
     @State private var gate: ReviewGate?
+    // مقاس إعادة الطباعة من الشاشة دي نفسها، مش لازم يرجع لليوم يغيّره
+    @State private var reprintSize = PrintPrefs.size
+
+    private let paperSizes = ["A4", "A5", "A5_ON_A4", "RECEIPT"]
 
     var body: some View {
         ScrollView {
@@ -235,7 +239,7 @@ struct TodayInvoiceView: View {
                             Image(systemName: "printer.fill")
                                 .font(.system(size: 13, weight: .bold))
                         }
-                        Text("اطبعها دلوقتي (A4)")
+                        Text("اطبعها دلوقتي (\(PrintPrefs.label(reprintSize)))")
                     }
                 }
                 .buttonStyle(SoftButtonStyle())
@@ -271,13 +275,25 @@ struct TodayInvoiceView: View {
                             Image(systemName: "printer.fill")
                                 .font(.system(size: 13, weight: .bold))
                         }
-                        Text("اطبعها تاني (\(PrintPrefs.label(PrintPrefs.size)))")
+                        Text("اطبعها تاني (\(PrintPrefs.label(reprintSize)))")
                     }
                 }
                 .buttonStyle(SoftButtonStyle())
                 .disabled(busy)
+                sizePicker
             }
         }
+    }
+
+    /// مقاس إعادة الطباعة، بيتحفظ لآخر مرة
+    private var sizePicker: some View {
+        Picker("مقاس الورق", selection: $reprintSize) {
+            ForEach(paperSizes, id: \.self) { value in
+                Text(PrintPrefs.label(value)).tag(value)
+            }
+        }
+        .pickerStyle(.segmented)
+        .onChange(of: reprintSize) { value in PrintPrefs.size = value }
     }
 
     private func reviewCard(_ detail: InvoiceDetail) -> some View {
@@ -416,29 +432,15 @@ struct TodayInvoiceView: View {
     }
 
     private func handleSaved(_ updated: InvoiceDetail) {
-        // السيرفر ممكن يرد بتأكيد من غير جسم الفاتورة: بنعيد التحميل
-        // بدل ما الشاشة تفضى (رقم 0 وتوتال 0)
-        if updated.number == 0 {
-            savedNote = "اتحفظ التعديل."
-            note = nil
-            Task {
-                await load()
-                if let api = session.api {
-                    await today.load(api: api, quiet: true)
-                }
-            }
-            return
-        }
         let wasHeld = detail?.held ?? false
-        detail = updated
+        // رد السيرفر ممكن يكون ناقص (من غير أصناف أو توتال)، فبناخده للعرض
+        // السريع وبعدين نعيد القراية من الكمبيوتر على طول
+        if updated.number > 0 { detail = updated }
         note = nil
         justUnheld = wasHeld && !updated.held
-        savedNote = justUnheld
-            ? "اتحفظ التعديل، والحجز اتشال."
-            : (updated.changedAfterPrint
-               ? "اتحفظ التعديل."
-               : "اتحفظ التعديل.")
+        savedNote = justUnheld ? "اتحفظ التعديل، والحجز اتشال." : "اتحفظ التعديل."
         Task {
+            await load()
             if let api = session.api {
                 await today.load(api: api, quiet: true)
             }
@@ -451,7 +453,7 @@ struct TodayInvoiceView: View {
         note = nil
         savedNote = nil
         do {
-            let message = try await api.printInvoice(number, size: PrintPrefs.size, confirm: confirm)
+            let message = try await api.printInvoice(number, size: reprintSize, confirm: confirm)
             noteKind = .ok
             note = message
             Haptic.success()

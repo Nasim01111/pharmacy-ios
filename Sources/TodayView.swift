@@ -14,6 +14,9 @@ struct TodayView: View {
         var id: String { String(describing: self) }
     }
     @State private var sheet: TodaySheet?
+    // ثواني الطباعة: السيرفر ممكن يستنى الطابعة لحد دقيقتين
+    @State private var printSeconds = 0
+    @State private var printTask: Task<Void, Never>?
 
     private let paperSizes = ["A5_ON_A4", "A4", "A5"]
 
@@ -111,6 +114,15 @@ struct TodayView: View {
         .refreshable {
             await load(quiet: true)
         }
+        .task(id: today.printing) {
+            printSeconds = 0
+            guard today.printing else { return }
+            while today.printing && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if Task.isCancelled { return }
+                if today.printing { printSeconds += 1 }
+            }
+        }
         .task(id: isActive) {
             today.session = session
             if today.state == .idle {
@@ -139,12 +151,20 @@ struct TodayView: View {
                     today.setSize(picked)
                 }
             case .days:
-                DaysSheet(days: today.days, selected: today.isToday ? (today.data?.date ?? "") : today.day) { picked in
-                    Task {
-                        guard let api = session.api else { return }
-                        await today.open(day: picked, api: api)
-                    }
-                }
+                DaysSheet(days: today.days,
+                          selected: today.isToday ? (today.data?.date ?? "") : today.day,
+                          errorText: today.daysError ?? "",
+                          onPick: { picked in
+                              Task {
+                                  guard let api = session.api else { return }
+                                  await today.open(day: picked, api: api)
+                              }
+                          },
+                          onRetry: {
+                              Task {
+                                  if let api = session.api { await today.loadDays(api: api) }
+                              }
+                          })
             }
         }
         .sheet(item: $today.review) { gate in
@@ -556,7 +576,7 @@ struct TodayView: View {
                     .buttonStyle(.plain)
                 }
                 Button {
-                    Task { await printAction() }
+                    printTask = Task { await printAction() }
                 } label: {
                     HStack(spacing: 6) {
                         if today.printing {
@@ -566,11 +586,20 @@ struct TodayView: View {
                             Image(systemName: "printer.fill")
                                 .font(.system(size: 14, weight: .bold))
                         }
-                        Text(today.printing ? "ببعت للطابعة..." : printTitle)
+                        Text(today.printing ? "ببعت للطابعة... \(printSeconds) ثانية" : printTitle)
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(printDisabled)
+                if today.printing {
+                    Button {
+                        Haptic.tap()
+                        printTask?.cancel()
+                    } label: {
+                        Text("بطّل الاستنى")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                }
             }
             .padding(.horizontal, 14)
             .padding(.top, 8)
@@ -838,7 +867,9 @@ struct PrintResultView: View {
 struct DaysSheet: View {
     let days: [DaySummary]
     let selected: String
+    var errorText = ""
     let onPick: (String) -> Void
+    var onRetry: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
 
@@ -846,7 +877,15 @@ struct DaysSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 8) {
-                    if days.isEmpty {
+                    if !errorText.isEmpty {
+                        Banner(kind: .bad, text: errorText)
+                        Button {
+                            onRetry()
+                        } label: {
+                            Text("جرّب تاني")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                    } else if days.isEmpty {
                         EmptyCard(icon: "calendar", title: "مفيش أيام في السجل")
                     }
                     ForEach(days) { day in

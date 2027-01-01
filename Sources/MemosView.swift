@@ -7,6 +7,8 @@ struct MemosView: View {
     @EnvironmentObject var today: TodayStore
 
     @State private var search = ""
+    // آخر تحميل للمذكرات: الرجوع للتاب مش محتاج طلب جديد لو لسه قريب
+    @State private var lastLoad = Date.distantPast
     @State private var debounce: Task<Void, Never>?
 
     /// شيتات الشاشة في مكان واحد: أكتر من .sheet على نفس الـ view بيخلي
@@ -124,7 +126,8 @@ struct MemosView: View {
         // رجع للتاب: بنحدّث المذكرات بس (العملاء والأيام ليهم كاش دقيقتين)،
         // عشان تحويل اتعمل على الكمبيوتر يبان من غير سحب
         .onAppear {
-            guard store.listState != .idle, let api = session.api else { return }
+            guard store.listState != .idle, let api = session.api,
+                  Date().timeIntervalSince(lastLoad) > 20 else { return }
             Task { await store.loadMemos(api: api, quiet: true) }
         }
         .onChange(of: search) { value in
@@ -654,6 +657,7 @@ struct MemosView: View {
     /// والعملاء والأيام ليهم كاش دقيقتين فالرجوع للتاب بيبعت طلب واحد بس.
     private func load(quiet: Bool = false) async {
         guard let api = session.api else { return }
+        lastLoad = Date()
         async let days: Void = store.loadFlyDays(api: api)
         async let memos: Void = store.loadMemos(api: api, quiet: quiet)
         async let accounts: Void = store.loadAccounts(api: api)

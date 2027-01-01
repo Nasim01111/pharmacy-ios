@@ -1,6 +1,9 @@
 import SwiftUI
 
 struct HistoryView: View {
+    /// التحديث التلقائي بيشتغل بس طول ما التاب ده هو المفتوح
+    var isActive: Bool = true
+
     @EnvironmentObject var session: Session
     @EnvironmentObject var store: InvoicesStore
 
@@ -17,6 +20,9 @@ struct HistoryView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 10) {
+                if let info = Signing.current, info.isCritical {
+                    Banner(kind: .warn, text: "صلاحية التطبيق: \(info.remainingText). ثبّته تاني من Sideloadly.")
+                }
                 if !session.allow.anyAllowed {
                     Banner(kind: .warn, text: "مفيش أقسام مفعّلة على الجهاز ده غير السجل. كلّم اللي بيدير البرنامج.")
                 }
@@ -46,6 +52,16 @@ struct HistoryView: View {
                 Task { await load(quiet: true) }
             }
         }
+        // علامة «تم الطباعة» كانت بتفضل قديمة لو الكمبيوتر طبع وانت في السجل
+        .task(id: isActive) {
+            guard isActive else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { return }
+                if gate != nil || preview != nil || menuItem != nil { continue }
+                await load(quiet: true)
+            }
+        }
         .sheet(item: $preview) { file in
             PDFPreview(file: file)
         }
@@ -58,10 +74,9 @@ struct HistoryView: View {
         .sheet(item: $menuItem) { item in
             MenuSheet(title: "فاتورة #\(item.number)", items: menuItems(for: item)) { picked in
                 Task {
-                    if picked == "print" {
-                        await printItem(item)
-                    } else if picked == "approval" {
-                        await openApproval(item)
+                    if picked.hasPrefix("print:") {
+                        let size = String(picked.dropFirst("print:".count))
+                        await printItem(item, size: size)
                     } else {
                         await openPDF(item)
                     }
@@ -167,48 +182,27 @@ struct HistoryView: View {
     /// خيارات الفاتورة: طباعة، موافقتها، ومعاينة الفاتورة المحوّلة.
     /// الموافقة بتظهر بس لما تكون موجودة على الكمبيوتر، عشان مفيش 404 من غير داعي.
     private func menuItems(for item: HistoryItem) -> [MenuSheetItem] {
-        var items: [MenuSheetItem] = [
-            MenuSheetItem(id: "print", title: "اطبع على طابعة الصيدلية", icon: "printer")
-        ]
-        if let approval = item.approval {
-            let title = approval.daysLeft <= 2
-                ? "عرض الموافقة (\(approvalHint(approval.daysLeft)))"
-                : "عرض الموافقة"
-            items.append(MenuSheetItem(id: "approval", title: title, icon: "checkmark.seal"))
+        var items: [MenuSheetItem] = printSizes.map { size in
+            MenuSheetItem(id: "print:\(size)", title: "اطبع · \(PrintPrefs.label(size))", icon: "printer")
         }
         items.append(MenuSheetItem(id: "pdf", title: "معاينة الفاتورة المحوّلة", icon: "doc.richtext"))
         return items
     }
+
+    private let printSizes = ["A4", "A5", "A5_ON_A4", "RECEIPT"]
 
     private func approvalHint(_ days: Int) -> String {
         if days <= 0 { return "آخر يوم" }
         return "فاضل " + Format.days(days)
     }
 
-    private func openApproval(_ item: HistoryItem) async {
-        guard let api = session.api, let approval = item.approval else { return }
-        busyNumber = item.number
-        do {
-            let data = try await api.approvalPDF(approval.url)
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("approval-\(item.number).pdf")
-            try data.write(to: url, options: .atomic)
-            preview = PreviewFile(url: url, title: "موافقة الفاتورة #\(item.number)")
-        } catch {
-            noteKind = .bad
-            note = session.message(for: error)
-            Haptic.error()
-            // الملف اتشال من على الكمبيوتر: نحدّث السجل عشان الخيار يختفي
-            if (error as? ApiError)?.status == 404 { await load(quiet: true) }
-        }
-        busyNumber = nil
-    }
-
-    private func printItem(_ item: HistoryItem, confirm: Bool? = false) async {
+    private func printItem(_ item: HistoryItem, confirm: Bool? = false, size: String = "") async {
         guard let api = session.api else { return }
+        let paper = size.isEmpty ? PrintPrefs.size : size
+        if !paper.isEmpty { PrintPrefs.size = paper }
         busyNumber = item.number
         do {
-            let message = try await api.printInvoice(item.number, size: PrintPrefs.size, confirm: confirm)
+            let message = try await api.printInvoice(item.number, size: paper, confirm: confirm)
             noteKind = .ok
             note = "فاتورة \(item.number): \(message)"
             Haptic.success()
