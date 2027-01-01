@@ -128,7 +128,7 @@ final class InvoicesStore: ObservableObject {
         created[invoice.number] = invoice
         // بنحفظها على الجهاز كمان: لو التطبيق اتقفل ورجع، شاشة «تمت الفاتورة» تفضل كاملة
         if let data = try? JSONEncoder().encode(invoice) {
-            UserDefaults.standard.set(data, forKey: InvoicesStore.createdKey(number))
+            UserDefaults.standard.set(data, forKey: InvoicesStore.createdKey(invoice.number))
         }
     }
 
