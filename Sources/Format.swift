@@ -13,7 +13,8 @@ enum Format {
         }
     }
 
-    static func number(_ raw: String) -> Double {
+    /// أرقام عربي/فارسي ← إنجليزي، و«٫» ← «.». وبيشيل الفواصل اللي مش جزء من الرقم
+    static func asciiDigits(_ raw: String) -> String {
         var s = ""
         for ch in raw.trimmingCharacters(in: .whitespacesAndNewlines) {
             guard let sc = ch.unicodeScalars.first else { continue }
@@ -30,17 +31,26 @@ enum Format {
                 s.append(ch)
             }
         }
-        if s.isEmpty { return 0 }
+        return s
+    }
+
+    /// النص اللي بيتبعت للسيرفر: أرقام إنجليزي، والفاصلة العشرية نقطة.
+    /// «0,5» بتفضل نص جنيه، و«1,500» بتفضل ألف وخمسمية.
+    static func numericText(_ raw: String) -> String {
+        var s = asciiDigits(raw)
         if s.contains(",") && s.contains(".") {
             s = s.replacingOccurrences(of: ",", with: "")
         } else if s.contains(",") {
             let parts = s.components(separatedBy: ",")
-            if parts.count == 2 && parts[1].count != 3 {
-                s = s.replacingOccurrences(of: ",", with: ".")
-            } else {
-                s = s.replacingOccurrences(of: ",", with: "")
-            }
+            let decimal = parts.count == 2 && (parts[1].count != 3 || parts[0] == "0")
+            s = s.replacingOccurrences(of: ",", with: decimal ? "." : "")
         }
+        return s
+    }
+
+    static func number(_ raw: String) -> Double {
+        let s = numericText(raw)
+        if s.isEmpty { return 0 }
         return Double(s) ?? 0
     }
 

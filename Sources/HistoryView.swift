@@ -214,7 +214,10 @@ struct HistoryView: View {
             Haptic.success()
             await load(quiet: true)
         } catch let err as ApiError where err.code == "review_confirm" {
-            // بوابة المراجعة: بنعرض الأسباب وهو يقرر
+            // بوابة المراجعة: بنعرض الأسباب وهو يقرر.
+            // الشيت اللي اتفتح منه لسه بيتقفل، وفتح شيت في نفس اللحظة بيرمي واحد منهم،
+            // فبنستنى التقييل يخلص الأول.
+            try? await Task.sleep(nanoseconds: 400_000_000)
             gateItem = item
             gate = ReviewGate(json: err.payload)
         } catch {

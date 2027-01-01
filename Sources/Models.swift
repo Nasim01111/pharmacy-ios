@@ -200,11 +200,13 @@ struct GeneralRow: Identifiable, Equatable {
     /// صفر أو أقل = مش مسموح (نفس شرط السيرفر: أكبر من صفر، فالكسر مسموح)
     var quantityInvalid: Bool { quantityValue <= 0 }
 
+    /// اللي بيتبعت للسيرفر: الاسم مقطوع، والأرقام إنجليزي بنقطة عشرية
+    /// (عشان لو اتكتبت عربي أو بفاصلة ميتفهمش غلط)
     var payload: [String: Any] {
         ["name": name.trimmingCharacters(in: .whitespacesAndNewlines),
-         "qty": qty.isEmpty ? "0" : qty,
+         "qty": Format.numericText(qty.isEmpty ? "0" : qty),
          "type": type,
-         "price": price.isEmpty ? "0" : price]
+         "price": Format.numericText(price.isEmpty ? "0" : price)]
     }
 }
 
@@ -245,7 +247,7 @@ struct TicketDetail: Equatable {
 
 // MARK: - نتيجة الإنشاء
 
-struct CreatedInvoice: Equatable {
+struct CreatedInvoice: Codable, Equatable {
     var number = 0
     var total: Double = 0
     var items = 0
@@ -347,6 +349,105 @@ struct AccountFilter: Identifiable, Equatable {
     init(json: [String: Any] = [:]) {
         name = jStr(json["name"])
         count = jInt(json["count"])
+    }
+}
+
+// MARK: - حماية من التكرار لما الطلب يقطع في النص
+
+/// طلب إنشاء فاتورة بدأ ومش عارفين نتيجته (الشبكة قطعت أو الطلب وقف).
+/// بيتحفظ على الجهاز، وقبل أي محاولة تانية بنتأكد الأول إنها اتعملت ولا لأ.
+struct PendingCreate: Codable, Equatable {
+    var ticketID = 0
+    var client = ""
+    var total: Double = 0
+    var fingerprint = ""
+    var startedAt = Date()
+
+    /// محاولة ممكن تكون معلّقة لسه: أقل من نص ساعة
+    var isFresh: Bool { Date().timeIntervalSince(startedAt) < 30 * 60 }
+}
+
+enum PendingCreates {
+    private static let key = "pharmacy_pending_creates"
+
+    static func load() -> [PendingCreate] {
+        guard let data = UserDefaults.standard.data(forKey: PendingCreates.key),
+              let list = try? JSONDecoder().decode([PendingCreate].self, from: data) else { return [] }
+        return list.filter { $0.isFresh }
+    }
+
+    private static func save(_ list: [PendingCreate]) {
+        let clean = Array(list.filter { $0.isFresh }.prefix(20))
+        if let data = try? JSONEncoder().encode(clean) {
+            UserDefaults.standard.set(data, forKey: PendingCreates.key)
+        }
+    }
+
+    static func get(ticketID: Int) -> PendingCreate? {
+        load().first { $0.ticketID == ticketID }
+    }
+
+    static func set(_ item: PendingCreate) {
+        var list = load().filter { $0.ticketID != item.ticketID }
+        list.insert(item, at: 0)
+        save(list)
+    }
+
+    static func clear(ticketID: Int) {
+        save(load().filter { $0.ticketID != ticketID })
+    }
+}
+
+/// الفاتورة اللي في السجل هي نفس اللي كنا بنعملها؟ بنقارن الاسم والإجمالي
+/// والنهاردة، وبناخد أحدث رقم. الاسم لازم يكون موجود، وإلا مانخمّنش.
+func pendingCreateMatch(_ pending: PendingCreate, in history: [HistoryItem]) -> HistoryItem? {
+    let name = pending.client.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty, pending.total > 0 else { return nil }
+    let today = Format.todayKey()
+    let matches = history.filter { item in
+        guard item.number > 0, item.hasTotal else { return false }
+        guard abs(item.total - pending.total) < 0.009 else { return false }
+        let itemName = item.patient.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard itemName.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else {
+            return false
+        }
+        let day = TodayStore.dayKey(item)
+        return day.isEmpty || day == today
+    }
+    return matches.max { $0.number < $1.number }
+}
+
+/// دفعة تحويل مذكرات بدأت ومش عارفين نتيجتها
+struct PendingBatch: Codable, Equatable {
+    var ticketIDs: [Int] = []
+    var startedAt = Date()
+    var isFresh: Bool { Date().timeIntervalSince(startedAt) < 30 * 60 }
+}
+
+enum PendingBatches {
+    private static let key = "pharmacy_pending_batch"
+
+    static func load() -> PendingBatch? {
+        guard let data = UserDefaults.standard.data(forKey: PendingBatches.key),
+              let item = try? JSONDecoder().decode(PendingBatch.self, from: data),
+              item.isFresh, !item.ticketIDs.isEmpty else { return nil }
+        return item
+    }
+
+    static func set(_ item: PendingBatch) {
+        if let data = try? JSONEncoder().encode(item) {
+            UserDefaults.standard.set(data, forKey: PendingBatches.key)
+        }
+    }
+
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: PendingBatches.key)
+    }
+
+    /// من الأكواد اللي كانت في دفعة معلّقة: اللي بقى لها رقم فاتورة على الكمبيوتر
+    static func converted(_ ticketIDs: [Int], memos: [Memo]) -> [Int] {
+        let done = Set(memos.filter { $0.invoiceNumber > 0 }.map { $0.id })
+        return ticketIDs.filter { done.contains($0) }
     }
 }
 

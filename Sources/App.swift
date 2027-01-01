@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum Route: Hashable {
     case ticket(Int)
@@ -54,6 +55,8 @@ struct RootView: View {
         .task(id: heartbeatKey) {
             guard session.connected, scenePhase == .active else { return }
             while !Task.isCancelled {
+                // التطبيق في الخلفية: مفيش فايدة من النبضة، بنقف لحد ما يرجع
+                if UIApplication.shared.applicationState != .active { return }
                 await session.beat()
                 try? await Task.sleep(nanoseconds: 25_000_000_000)
             }

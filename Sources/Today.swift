@@ -853,11 +853,19 @@ final class TodayStore: ObservableObject {
 
     var dayLabel: String { day.isEmpty ? "النهاردة" : Format.dayLabel(day) }
 
+    /// رقم كل تحميل: رد طلب قديم ميكتبش فوق رد أحدث منه، ولو اليوم اتغيّر
+    /// في النص بنتجاهل الرد بدل ما نطلع رسالة غلط
+    private var loadGeneration = 0
+
     func load(api: ApiClient, quiet: Bool = false) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let requested = day
         if !quiet { state = .loading }
         do {
-            let fresh = try await api.today(day: day)
-            if !day.isEmpty && !fresh.date.isEmpty && fresh.date != day {
+            let fresh = try await api.today(day: requested)
+            guard generation == loadGeneration else { return }
+            if !requested.isEmpty && !fresh.date.isEmpty && fresh.date != requested {
                 // الكمبيوتر رجّع يوم تاني: نسخته قديمة وبتتجاهل تاريخ اليوم
                 data = nil
                 stale = nil
@@ -887,6 +895,7 @@ final class TodayStore: ObservableObject {
             if day.isEmpty { rememberToday(fresh) }
         } catch {
             if Task.isCancelled { return }
+            guard generation == loadGeneration else { return }
             if let apiError = error as? ApiError, apiError.isUnauthorized {
                 session?.handleUnauthorized()
             }
@@ -1024,6 +1033,11 @@ final class TodayStore: ObservableObject {
     /// المحدد اللي كان متطبع قبل كده، يعني اتحدد بإيده عشان يطبع تاني
     var selectedPrintedCount: Int {
         visibleInvoices.filter { selected.contains($0.number) && $0.printed }.count
+    }
+
+    /// المحدد بيتشال منه أي فاتورة مش معروضة دلوقتي (بعد تغيير الشركة)
+    func pruneSelection() {
+        selected = selected.intersection(Set(visibleInvoices.map { $0.number }))
     }
 
     func toggle(_ number: Int) {

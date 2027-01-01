@@ -441,10 +441,12 @@ struct TodayView: View {
             HStack(spacing: 7) {
                 chip(title: "الكل", count: today.data?.count ?? 0, selected: today.company.isEmpty) {
                     today.company = ""
+                    today.pruneSelection()
                 }
                 ForEach(companies) { company in
                     chip(title: company.name, count: company.count, selected: today.company == company.name) {
                         today.company = today.company == company.name ? "" : company.name
+                        today.pruneSelection()
                     }
                 }
             }

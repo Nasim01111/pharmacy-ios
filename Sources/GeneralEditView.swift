@@ -250,6 +250,23 @@ struct GeneralEditView: View {
         return text
     }
 
+    /// نتيجة فحص محاولة قديمة وقفت في النص
+    private enum PendingCheck {
+        case none            // مش موجودة: نعملها عادي
+        case found(HistoryItem)   // اتعملت فعلاً
+        case unknown         // مش عارفين: مانعملش حاجة جديدة
+    }
+
+    private func checkPending(_ pending: PendingCreate, api: ApiClient) async -> PendingCheck {
+        do {
+            let items = try await api.history(limit: 60)
+            if let found = pendingCreateMatch(pending, in: items) { return .found(found) }
+            return .none
+        } catch {
+            return .unknown
+        }
+    }
+
     private func submit(print doPrint: Bool, confirm: Bool = false) async {
         guard !busy, let api = session.api else { return }
         hideKeyboard()
@@ -272,16 +289,45 @@ struct GeneralEditView: View {
             alertText = "مفيش أصناف في الفاتورة."
             return
         }
+        let clientName = client.trimmingCharacters(in: .whitespacesAndNewlines)
+        let total = payload.reduce(0.0) { sum, row in
+            sum + Format.quantity(jStr(row["qty"])) * Format.number(jStr(row["price"]))
+        }
+        let stamp = payload.map { row in
+            ["name", "qty", "type", "price"].map { jStr(row[$0]) }.joined(separator: "|")
+        }.joined(separator: "\n")
+        // محاولة قبل كده وقفت قبل ما نعرف نتيجتها: بنتأكد الأول، عشان مايتعملش فاتورة تانية
+        if !confirm, let pending = PendingCreates.get(ticketID: ticketID), pending.isFresh {
+            switch await checkPending(pending, api: api) {
+            case .found(let item):
+                PendingCreates.clear(ticketID: ticketID)
+                store.remember(CreatedInvoice(json: ["number": item.number, "total": item.total]))
+                store.invalidate(ticketID)
+                Haptic.success()
+                await today.load(api: api, quiet: true)
+                await store.loadMemos(api: api, quiet: true)
+                router.path = [.done(item.number)]
+                return
+            case .unknown:
+                error = "الطلب اللي فات وقف قبل ما نعرف النتيجة، ومش قادر أتأكد من الكمبيوتر دلوقتي. جرّب بعد شوية أو بص على السجل."
+                return
+            case .none:
+                PendingCreates.clear(ticketID: ticketID)
+            }
+        }
+        PendingCreates.set(PendingCreate(ticketID: ticketID, client: clientName, total: total,
+                                         fingerprint: stamp, startedAt: Date()))
         busy = true
         error = nil
         Haptic.tap()
         do {
             let made = try await api.createInvoice(ticketID: ticketID,
                                                    rows: payload,
-                                                   client: client.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                   client: clientName,
                                                    print: doPrint,
                                                    size: size,
                                                    confirmDuplicate: confirm)
+            PendingCreates.clear(ticketID: ticketID)
             store.remember(made)
             store.invalidate(ticketID)
             busy = false
@@ -297,11 +343,18 @@ struct GeneralEditView: View {
             Haptic.error()
             if let err = error as? ApiError, err.status == 409 || err.code == "duplicate_invoice" {
                 // حارس التكرار: بنسأله قبل ما نعمل نسخة تانية
+                PendingCreates.clear(ticketID: ticketID)
                 duplicate = DuplicateInfo(json: jObj(err.payload["duplicate"]))
                 duplicatePrint = doPrint
                 showDuplicate = true
-            } else {
+            } else if let err = error as? ApiError, err.status != 0 && err.status < 500 {
+                // رد واضح من الكمبيوتر: الفاتورة ماتعملتش
+                PendingCreates.clear(ticketID: ticketID)
                 self.error = session.message(for: error)
+            } else {
+                // الطلب وقف في النص: ممكن تكون اتعملت. بنسيب المحاولة معلّقة
+                // عشان أول ما يدوس تاني نتأكد قبل ما نعمل واحدة جديدة
+                self.error = "الطلب وقف قبل ما نعرف النتيجة. ممكن الفاتورة تكون اتعملت. جرّب تاني وهنتأكد الأول."
             }
         }
     }

@@ -83,9 +83,9 @@ final class ScannerVC: UIViewController, AVCaptureMetadataOutputObjectsDelegate 
         }
     }
 
-    private func showDenied() {
+    private func showDenied(_ text: String = "لازم تسمح للكاميرا من: الإعدادات ← فاتورة ← الكاميرا\nأو اكتب العنوان والكود بإيدك.") {
         let label = UILabel()
-        label.text = "لازم تسمح للكاميرا من: الإعدادات ← فاتورة ← الكاميرا\nأو اكتب العنوان والكود بإيدك."
+        label.text = text
         label.textColor = .white
         label.textAlignment = .center
         label.numberOfLines = 0
@@ -104,7 +104,10 @@ final class ScannerVC: UIViewController, AVCaptureMetadataOutputObjectsDelegate 
         }
         session.addInput(input)
         let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return }
+        guard session.canAddOutput(output) else {
+            showDenied("الكاميرا مش متاحة دلوقتي. اكتب العنوان والكود بإيدك.")
+            return
+        }
         session.addOutput(output)
         self.output = output
         output.setMetadataObjectsDelegate(self, queue: .main)

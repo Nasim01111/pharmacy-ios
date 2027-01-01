@@ -101,8 +101,16 @@ struct MemosView: View {
             }, onConfirmDuplicates: { ids in
                 // بتبعت المكرر بس، بنفس مقاس الدفعة، ومعاها التأكيد
                 guard let api = session.api else { return nil }
-                return try? await api.batchConvert(ticketIDs: ids, print: true, size: batchSize,
-                                                   confirmDuplicate: true)
+                let result = try? await api.batchConvert(ticketIDs: ids, print: true, size: batchSize,
+                                                         confirmDuplicate: true)
+                if result != nil {
+                    // القايمة والأيام اتغيّروا: بنحدّثهم عشان مايفضلوش شايفين حالة قديمة
+                    await store.loadMemos(api: api, quiet: true)
+                    await store.loadAccounts(api: api, force: true)
+                    await store.loadFlyDays(api: api, force: true)
+                    await today.load(api: api, quiet: true)
+                }
+                return result
             })
         }
         .refreshable {
@@ -290,15 +298,36 @@ struct MemosView: View {
 
     private func runBatch() async {
         guard let api = session.api, !running, !picked.isEmpty else { return }
-        let ids = picked.sorted()
+        var ids = picked.sorted()
         guard ids.count <= 50 else {
             batchError = "أقصى عدد في المرة الواحدة 50 مذكرة. قلّل التحديد وجرّب تاني."
             return
         }
         running = true
         batchError = nil
+        // دفعة قديمة وقفت في النص: بنشوف اللي اتحوّل منها على الكمبيوتر
+        // ونشيله من التحويل، عشان مايتعملش مرتين
+        if let pending = PendingBatches.load() {
+            await store.loadMemos(api: api, quiet: true)
+            let converted = PendingBatches.converted(pending.ticketIDs, memos: store.memos)
+            PendingBatches.clear()
+            if !converted.isEmpty {
+                picked.subtract(converted)
+                ids = ids.filter { !converted.contains($0) }
+                batchError = "\(converted.count) مذكرة من الدفعة اللي فاتت كانت اتحوّلت خلاص، شيلتها من التحويل."
+                if ids.isEmpty {
+                    running = false
+                    selecting = false
+                    picked = []
+                    await refresh()
+                    return
+                }
+            }
+        }
+        PendingBatches.set(PendingBatch(ticketIDs: ids, startedAt: Date()))
         do {
             let result = try await api.batchConvert(ticketIDs: ids, print: true, size: batchSize)
+            PendingBatches.clear()
             running = false
             outcome = result
             selecting = false
@@ -317,8 +346,16 @@ struct MemosView: View {
             await store.loadMemos(api: api, quiet: true)
             await store.loadAccounts(api: api, force: true)
             await today.load(api: api, quiet: true)
+            let apiError = error as? ApiError
+            let ambiguous = apiError == nil || apiError?.status == 0 || (apiError?.status ?? 0) >= 500
+            if !ambiguous {
+                // رد واضح من الكمبيوتر: مفيش حاجة اتعملت
+                PendingBatches.clear()
+            }
             let text = session.message(for: error)
-            batchError = "التحويل وقف في النص. اتأكد من التاجات قبل ما تعيد. \(text)"
+            batchError = ambiguous
+                ? "التحويل وقف في النص. ممكن يكون جزء اتعمل. أول ما تدوس تاني هنتأكد من اللي اتحوّل قبل ما نبعت. \(text)"
+                : "التحويل وقف. \(text)"
         }
     }
 
@@ -630,6 +667,13 @@ struct MemosView: View {
         async let memos: Void = store.loadMemos(api: api, quiet: true)
         async let accounts: Void = store.loadAccounts(api: api, force: true)
         _ = await (days, memos, accounts)
+        prunePicked()
+    }
+
+    /// التحديد بيتشال منه أي صف مش موجود في القايمة الحالية
+    private func prunePicked() {
+        guard !picked.isEmpty else { return }
+        picked = picked.intersection(Set(store.memos.filter { $0.canConvert }.map { $0.id }))
     }
 }
 

@@ -21,6 +21,16 @@ final class ApiClient {
     /// مفتاح الجهاز (1.1.29+). بيتبعت في كل طلب بعد /api/device/hello
     var deviceKey = ""
     private let session: URLSession
+    /// جلسة بمهلة قصيرة للنبضة: بتتعمل مرة واحدة بدل جلسة جديدة كل ١٠ ثواني
+    private lazy var shortSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4
+        cfg.timeoutIntervalForResource = 6
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpShouldSetCookies = false
+        return URLSession(configuration: cfg)
+    }()
 
     init(base: String, token: String, requestTimeout: TimeInterval = 150, resourceTimeout: TimeInterval = 200) {
         self.base = base
@@ -160,7 +170,7 @@ final class ApiClient {
             return "مش قادر أوصل للكمبيوتر. اتأكد إنك على نفس الواي فاي."
         case .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
              .cannotLoadFromNetwork, .dnsLookupFailed:
-            return "مش قادر أوصل للكمبيوتر. اتأكد إنك على نفس الواي فاي وإن العنوان صح."
+            return "مش قادر أوصل للكمبيوتر. اتأكد إنك على نفس الواي فاي وإن العنوان صح. ولو دي أول مرة توصّل، اسمح للتطبيق بالشبكة المحلية من الإعدادات."
         case .appTransportSecurityRequiresSecureConnection:
             return "الاتصال اتقفل. اتأكد إن التطبيق متثبّت من النسخة الصح."
         default:
@@ -183,13 +193,15 @@ extension ApiClient {
         _ = try? await call("/api/ping", authorized: true)
     }
 
-    /// بينج سريع لنقطة الاتصال اللي فوق: مهلة قصيرة عشان ماتعلّقش الشاشة
-    func quickPing(timeout: TimeInterval = 4) async -> Bool {
-        let probe = ApiClient(base: base, token: token, requestTimeout: timeout, resourceTimeout: timeout + 2)
-        probe.deviceKey = deviceKey
+    /// بينج سريع لنقطة الاتصال اللي فوق: مهلة قصيرة عشان ماتعلّقش الشاشة.
+    /// بيستخدم جلسة واحدة مشتركة، مش جلسة جديدة كل مرة.
+    func quickPing() async -> Bool {
+        guard let url = makeURL("/api/ping", [:]) else { return false }
+        let req = makeRequest(url, method: "GET", body: nil, authorized: false)
         do {
-            _ = try await probe.ping()
-            return true
+            let (data, response) = try await shortSession.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            return status > 0 && status < 400 && !data.isEmpty
         } catch {
             return false
         }

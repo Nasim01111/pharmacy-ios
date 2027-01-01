@@ -48,10 +48,8 @@ final class InvoicesStore: ObservableObject {
     /// والشاشة بتبنيها من المذكرات اللي معاها.
     func loadFlyDays(api: ApiClient, force: Bool = false) async {
         if !force, !flyDays.isEmpty, fresh(daysLoadedAt) { return }
-        guard let result = try? await api.flyDays() else {
-            flyDays = []
-            return
-        }
+        // فشل الشبكة مش سبب نمسح القايمة: القديمة أفضل من قايمة فاضية
+        guard let result = try? await api.flyDays() else { return }
         if !result.today.isEmpty { flyToday = result.today }
         flyDays = result.days.filter { !$0.date.isEmpty }
         daysLoadedAt = Date()
@@ -62,15 +60,23 @@ final class InvoicesStore: ObservableObject {
 
     // MARK: - القايمة
 
+    /// رقم كل طلب: لو طلب أحدث بدأ، رد الطلب القديم بيتشال ومابيكتبش فوقه
+    private var memosGeneration = 0
+    private var historyGeneration = 0
+
     func loadMemos(api: ApiClient, quiet: Bool = false) async {
+        memosGeneration += 1
+        let generation = memosGeneration
         if !quiet { listState = .loading }
         do {
             let items = try await api.memos(query: query, company: company, date: flySelectedDate,
                                             allSales: allSales)
+            guard generation == memosGeneration else { return }
             memos = items
             listState = .loaded
         } catch {
             if Task.isCancelled { return }
+            guard generation == memosGeneration else { return }
             let text = (error as? ApiError)?.message ?? "مش قادر أجيب الفواتير"
             listState = .failed(text)
         }
@@ -89,12 +95,17 @@ final class InvoicesStore: ObservableObject {
     // MARK: - السجل
 
     func loadHistory(api: ApiClient, quiet: Bool = false) async {
+        historyGeneration += 1
+        let generation = historyGeneration
         if !quiet { historyState = .loading }
         do {
-            history = try await api.history(limit: 200)
+            let items = try await api.history(limit: 200)
+            guard generation == historyGeneration else { return }
+            history = items
             historyState = .loaded
         } catch {
             if Task.isCancelled { return }
+            guard generation == historyGeneration else { return }
             let text = (error as? ApiError)?.message ?? "مش قادر أجيب السجل"
             historyState = .failed(text)
         }
@@ -115,9 +126,20 @@ final class InvoicesStore: ObservableObject {
 
     func remember(_ invoice: CreatedInvoice) {
         created[invoice.number] = invoice
+        // بنحفظها على الجهاز كمان: لو التطبيق اتقفل ورجع، شاشة «تمت الفاتورة» تفضل كاملة
+        if let data = try? JSONEncoder().encode(invoice) {
+            UserDefaults.standard.set(data, forKey: InvoicesStore.createdKey(number))
+        }
     }
 
     func createdInvoice(_ number: Int) -> CreatedInvoice? {
-        created[number]
+        if let memory = created[number] { return memory }
+        guard let data = UserDefaults.standard.data(forKey: InvoicesStore.createdKey(number)),
+              let saved = try? JSONDecoder().decode(CreatedInvoice.self, from: data) else { return nil }
+        return saved
+    }
+
+    private static func createdKey(_ number: Int) -> String {
+        "pharmacy_created_\(number)"
     }
 }

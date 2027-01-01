@@ -261,11 +261,14 @@ struct EditInvoiceView: View {
     }
 
     private func signature(_ list: [GeneralRow]) -> String {
-        list.map {
-            let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return "\(name)|\(Format.number($0.qty))|\($0.type)|\(Format.number($0.price))"
-        }
-        .joined(separator: "\n")
+        list.map { rowSignature($0) }.joined(separator: "\n")
+    }
+
+    /// بصمة السطر. الكمية بالمجموع (فالمركّبة «2/1» بتتحسب ٣) عشان تعديل
+    /// «2/1» لـ«3/1» يبان إنه تغيير فعلاً.
+    private func rowSignature(_ row: GeneralRow) -> String {
+        let name = row.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "\(name)|\(Format.quantity(row.qty))|\(row.type)|\(Format.number(row.price))"
     }
 
     private var patientChanged: Bool {
@@ -320,7 +323,15 @@ struct EditInvoiceView: View {
             problem.message = "الفاتورة لازم يكون فيها صنف واحد على الأقل"
             found.append(problem)
         }
+        // بنتحقق من السطور اللي اتغيّرت بس: سطر قديم سعره صفر أو كميته صفر
+        // (زي سطر مجاني جاي من Fly) مش المفروض يمنع حفظ اسم المريض
+        var untouched = originalRows.map { rowSignature($0) }
         for (index, row) in list.enumerated() {
+            let signature = rowSignature(row)
+            if let position = untouched.firstIndex(of: signature) {
+                untouched.remove(at: position)
+                continue
+            }
             let rowNumber = index + 1
             if row.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 var problem = EditProblem()

@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Security
 
 struct SavedServer: Codable, Identifiable, Equatable {
     var base: String
@@ -48,10 +49,18 @@ final class Session: ObservableObject {
 
     // MARK: - التخزين
 
+    /// الكود بيتحفظ في الـKeychain مش في UserDefaults. لو الـKeychain مش متاح
+    /// (سيمولاتور قديم مثلًا) بنرجع لـUserDefaults عشان الاتصال مايتعطّلش.
     private func load() {
-        if let data = UserDefaults.standard.data(forKey: Session.savedKey),
+        if let data = Keychain.load(account: "servers"),
            let list = try? JSONDecoder().decode([SavedServer].self, from: data) {
             saved = list
+        } else if let data = UserDefaults.standard.data(forKey: Session.savedKey),
+                  let list = try? JSONDecoder().decode([SavedServer].self, from: data) {
+            // ترقية: بننقلها للـKeychain ونمسحها من UserDefaults
+            saved = list
+            Keychain.save(data, account: "servers")
+            UserDefaults.standard.removeObject(forKey: Session.savedKey)
         }
         if let first = saved.first {
             lastAddress = first.base
@@ -60,7 +69,10 @@ final class Session: ObservableObject {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(saved) {
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        Keychain.save(data, account: "servers")
+        if Keychain.load(account: "servers") == nil {
+            // الـKeychain رفض: بنحفظها في UserDefaults بدل ما نضيّع الكمبيوتر المحفوظ
             UserDefaults.standard.set(data, forKey: Session.savedKey)
         }
     }
@@ -81,21 +93,39 @@ final class Session: ObservableObject {
 
     private static let deviceKeysKey = "pharmacy_device_keys"
 
+    private func deviceKeyMap() -> [String: String] {
+        if let data = Keychain.load(account: "devicekeys"),
+           let map = try? JSONDecoder().decode([String: String].self, from: data) {
+            return map
+        }
+        return (UserDefaults.standard.dictionary(forKey: Session.deviceKeysKey) as? [String: String]) ?? [:]
+    }
+
+    private func saveDeviceKeyMap(_ map: [String: String]) {
+        guard let data = try? JSONEncoder().encode(map) else { return }
+        Keychain.save(data, account: "devicekeys")
+        if Keychain.load(account: "devicekeys") != nil {
+            UserDefaults.standard.removeObject(forKey: Session.deviceKeysKey)
+        } else {
+            // الـKeychain رفض: بنسيبها في UserDefaults بدل ما نضيّع مفاتيح الأجهزة
+            UserDefaults.standard.set(map, forKey: Session.deviceKeysKey)
+        }
+    }
+
     private func savedDeviceKey(_ base: String) -> String {
-        let map = UserDefaults.standard.dictionary(forKey: Session.deviceKeysKey) as? [String: String]
-        return map?[base] ?? ""
+        deviceKeyMap()[base] ?? ""
     }
 
     private func rememberDeviceKey(_ key: String, base: String) {
-        var map = (UserDefaults.standard.dictionary(forKey: Session.deviceKeysKey) as? [String: String]) ?? [:]
+        var map = deviceKeyMap()
         map[base] = key
-        UserDefaults.standard.set(map, forKey: Session.deviceKeysKey)
+        saveDeviceKeyMap(map)
     }
 
     private func forgetDeviceKey(_ base: String) {
-        var map = (UserDefaults.standard.dictionary(forKey: Session.deviceKeysKey) as? [String: String]) ?? [:]
+        var map = deviceKeyMap()
         map.removeValue(forKey: base)
-        UserDefaults.standard.set(map, forKey: Session.deviceKeysKey)
+        saveDeviceKeyMap(map)
         deviceKey = ""
     }
 
@@ -233,6 +263,10 @@ final class Session: ObservableObject {
         api = client
         connected = true
         online = true
+        // صلاحيات الكمبيوتر الجديد: بنرجّعها للافتراضي قبل التسجيل عشان ما نورثش
+        // صلاحيات كمبيوتر قديم لو التسجيل فشل
+        allow = DeviceAllow()
+        deviceKey = ""
         // 4) تسجيل الجهاز وصلاحياته
         await registerDevice(client, base: base)
         Task { @MainActor in await self.loadItems(force: true) }
@@ -292,5 +326,48 @@ final class Session: ObservableObject {
             self.error = apiError.message.isEmpty ? "كود الدخول غلط أو ناقص" : apiError.message
         }
         return apiError.message.isEmpty ? "حصل خطأ. جرّب تاني." : apiError.message
+    }
+}
+
+// MARK: - خزنة المفاتيح
+
+/// كود الدخول ومفاتيح الأجهزة بيتحفظوا في Keychain النظام، مش في UserDefaults
+enum Keychain {
+    private static let service = "eg.pharmacy.mobile.secrets"
+
+    static func save(_ data: Data, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func load(account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { return nil }
+        return result as? Data
+    }
+
+    static func delete(account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }
